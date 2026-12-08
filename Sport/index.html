@@ -303,69 +303,37 @@
   const lightboxImg = document.getElementById('lightbox-img');
   const backToTop = document.getElementById('backToTop');
 
-  let allImages = [];   // filled automatically by discovery
+  // Image numbers in this folder. Run `python3 update-lists.py` after adding/removing images.
+  const IMAGE_NUMBERS = /*IMAGES*/[1,2,3,4,5,6,7,8,9,10,11,12,14,15,16,17,18,19,20,21,22,23,24,26,27,28,29,30,32,33,34,35,38,39,40,42,44,46,49,50,51,52,53,54,56,57,58,59,60,61,63,64,65,66,70,71,72,73,74,75,76,77,78,80,84,87,89,90,93,95,96,97,98,100,103,106,107,110,111,112,113,114,115,118,119,120,121,122,123,126,128,130,132,133,135,136,137,138,140,141,142,143,144,145,146,147,148,149,150,151,152,153,154,155,156,157,158,159,160,161,162,163,164,165,166,167,168]/*END*/;
+  const allImages = IMAGE_NUMBERS.map(n => n + '.webp');
   let currentPage = 1;
-  let totalPages = 1;
+  let totalPages = Math.max(1, Math.ceil(allImages.length / IMAGES_PER_PAGE));
 
-  // ── STEP 1: discover images — fast HEAD checks, shows page 1 early, keeps scanning silently ──
-function discoverImages() {
-  const BATCH_SIZE = 15;
-  const MAX_CONSECUTIVE_MISSES = 25;
-  const HARD_LIMIT = 300;
-  let nextToCheck = 1;
-  let consecutiveMisses = 0;
-  let keepGoing = true;
-  let firstPageShown = false;
-
-  function checkOne(num) {
-    const fileName = `${num}.webp`;
-    return fetch(fileName, { method: 'HEAD' })
-      .then(res => ({ num, fileName, exists: res.ok }))
-      .catch(() => ({ num, fileName, exists: false }));
+  // ── URL <-> page sync (#Page-2 etc.) ──
+  function getPageFromHash() {
+    const m = location.hash.match(/^#Page-(\d+)$/i);
+    const p = m ? parseInt(m[1], 10) : 1;
+    return Math.min(Math.max(1, p), totalPages);
+  }
+  function updateHash(page) {
+    const url = page === 1 ? location.pathname + location.search : '#Page-' + page;
+    history.pushState({ page }, '', url);
   }
 
-  function showFirstPageIfReady() {
-    if (!firstPageShown && allImages.length >= IMAGES_PER_PAGE) {
-      firstPageShown = true;
-      totalPages = Math.max(1, Math.ceil(allImages.length / IMAGES_PER_PAGE));
-      renderGalleryOnly(1); // page 1 is ready — show it now, rest keeps scanning behind the scenes
-    }
+  // Warm the cache with the next page while the browser is idle
+  function prefetchPage(page) {
+    if (page > totalPages) return;
+    if (navigator.connection && navigator.connection.saveData) return;
+    const run = () => allImages
+      .slice((page - 1) * IMAGES_PER_PAGE, page * IMAGES_PER_PAGE)
+      .forEach(f => { const i = new Image(); i.decoding = 'async'; i.src = f; });
+    (window.requestIdleCallback || (cb => setTimeout(cb, 1500)))(run);
   }
 
-  function runBatch() {
-    if (!keepGoing || nextToCheck > HARD_LIMIT) { finish(); return; }
-    const batchNums = [];
-    for (let i = 0; i < BATCH_SIZE; i++) batchNums.push(nextToCheck + i);
-    nextToCheck += BATCH_SIZE;
-
-    Promise.all(batchNums.map(checkOne)).then(results => {
-      results.sort((a, b) => a.num - b.num);
-      for (const r of results) {
-        if (r.exists) {
-          allImages.push(r.fileName);
-          consecutiveMisses = 0;
-        } else {
-          consecutiveMisses++;
-          if (consecutiveMisses >= MAX_CONSECUTIVE_MISSES) { keepGoing = false; break; }
-        }
-      }
-      showFirstPageIfReady();
-      if (keepGoing) runBatch(); else finish();
-    });
+  function startGallery() {
+    renderGalleryOnly(getPageFromHash());
   }
 
-  function finish() {
-    allImages.sort((a, b) => parseInt(a) - parseInt(b));
-    totalPages = Math.max(1, Math.ceil(allImages.length / IMAGES_PER_PAGE));
-    if (!firstPageShown) {
-      renderGalleryOnly(1); // total images < one full page — show whatever was found
-    } else {
-      renderPagination(); // just quietly refresh the page-number buttons, don't disturb the user
-    }
-  }
-
-  runBatch();
-}
 
   // ── STEP 2: render one page of images ──
   function renderGalleryOnly(page) {
@@ -380,18 +348,22 @@ function discoverImages() {
       const item = document.createElement('div');
       item.className = 'gallery-item';
       const imgIndex = start + idx;
+      const eager = idx < 4;
       item.innerHTML = `
-        <img src="${fileName}" alt="Print ${imgIndex + 1}" loading="lazy">
+        <img src="${fileName}" alt="Print ${imgIndex + 1}" decoding="async"
+          ${eager ? 'fetchpriority="high"' : 'loading="lazy"'}>
       `;
       item.onclick = () => openLightbox(imgIndex);
       gallery.appendChild(item);
     });
 
     renderPagination();
+    prefetchPage(page + 1);
   }
 
   function renderPage(page) {
     renderGalleryOnly(page);
+    updateHash(page);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
@@ -438,18 +410,25 @@ function discoverImages() {
     lightboxImg.src = allImages[lightboxIndex];
     lightbox.classList.add('active');
     document.body.style.overflow = 'hidden';
+    preloadNeighbours();
   }
   function closeLightbox() { lightbox.classList.remove('active'); document.body.style.overflow = 'auto'; }
+
+  function preloadNeighbours() {
+    [1, -1].forEach(d => { new Image().src = allImages[(lightboxIndex + d + allImages.length) % allImages.length]; });
+  }
 
   function nextImage() {
     lightboxIndex = (lightboxIndex + 1) % allImages.length;
     lightboxImg.src = allImages[lightboxIndex];
     syncPageToLightbox();
+    preloadNeighbours();
   }
   function prevImage() {
     lightboxIndex = (lightboxIndex - 1 + allImages.length) % allImages.length;
     lightboxImg.src = allImages[lightboxIndex];
     syncPageToLightbox();
+    preloadNeighbours();
   }
 
   // If browsing crosses into a different page, switch the gallery page underneath silently
@@ -460,6 +439,12 @@ function discoverImages() {
       renderGalleryOnly(targetPage);
     }
   }
+
+  // Back/forward buttons and manually edited #Page-N
+  window.addEventListener('popstate', () => {
+    renderGalleryOnly(getPageFromHash());
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  });
 
   // Keyboard arrows
   document.addEventListener('keydown', (e) => {
@@ -492,8 +477,8 @@ function discoverImages() {
   function scrollToTop() { window.scrollTo({ top: 0, behavior: 'smooth' }); }
 
   // ── START ──
-  discoverImages();
+  startGallery();
 </script>
-<script src="../dots.js?v=1"></script>
+
 </body>
 </html>
